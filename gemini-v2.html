@@ -305,6 +305,59 @@
     .map-ctrl-btn:hover { background: #f8fafc; }
     .map-ctrl-btn.active { background: #0f172a; color: #fff; border-color: #0f172a; }
 
+    .locate-map-btn {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      z-index: 1100;
+      min-width: 48px;
+      min-height: 48px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 0 14px;
+      border: 1px solid rgba(17, 17, 17, 0.12);
+      border-radius: 9px;
+      background: rgba(245, 246, 242, 0.97);
+      color: #111111;
+      box-shadow: 0 3px 14px rgba(17, 17, 17, 0.14);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 120ms ease, background-color 160ms ease;
+    }
+    .locate-map-btn:hover { background: #ffffff; }
+    .locate-map-btn:active { transform: scale(0.96); }
+    .locate-map-btn:disabled { opacity: 0.65; cursor: wait; }
+    .locate-map-btn.locating { color: #9a3412; }
+    .map-notice {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      z-index: 1600;
+      width: max-content;
+      max-width: min(440px, calc(100vw - 32px));
+      padding: 12px 16px;
+      border-radius: 8px;
+      background: #111111;
+      color: #f5f6f2;
+      box-shadow: 0 6px 24px rgba(17, 17, 17, 0.24);
+      font-size: 14px;
+      line-height: 1.55;
+      transform: translateX(-50%);
+    }
+
+    .user-location-pin {
+      width: 22px;
+      height: 22px;
+      border: 4px solid #f5f6f2;
+      border-radius: 50%;
+      background: #ff5f1f;
+      box-shadow: 0 0 0 2px rgba(154, 52, 18, 0.35), 0 3px 10px rgba(17, 17, 17, 0.35);
+    }
+
     /* Custom Markers */
     .custom-pin {
       width: 28px;
@@ -497,6 +550,19 @@
         min-height: 0;
       }
       #map { position: absolute; inset: 0; }
+      .locate-map-btn {
+        top: calc(env(safe-area-inset-top, 0px) + 12px);
+        right: 68px;
+        width: 48px;
+        height: 48px;
+        padding: 0;
+      }
+      .locate-map-btn .locate-label { display: none; }
+      .map-notice {
+        bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+        width: calc(100vw - 32px);
+        font-size: 14px;
+      }
 
       .mobile-topbar {
         position: absolute;
@@ -513,7 +579,7 @@
       .mobile-topbar button { pointer-events: auto; }
       .mobile-day-quick {
         min-width: 0;
-        max-width: calc(100% - 60px);
+        max-width: calc(100% - 120px);
         min-height: 48px;
         display: flex;
         align-items: center;
@@ -880,6 +946,10 @@
     </aside>
     <section class="map-wrap" aria-label="旅行互动地图">
       <div id="map"></div>
+      <button type="button" class="locate-map-btn" id="locateMeBtn" aria-label="定位我的位置" aria-busy="false">
+        <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+        <span class="locate-label">定位</span>
+      </button>
       <div class="mobile-topbar">
         <button type="button" class="mobile-day-quick" id="mobileDayQuickBtn" aria-label="选择行程日期" aria-expanded="false">
           <span class="day-dot" id="mobileDayDot"></span>
@@ -923,6 +993,7 @@
     </section>
   </main>
   <button type="button" class="sheet-scrim" id="sheetScrim" aria-label="关闭当前抽屉" tabindex="-1"></button>
+  <div class="map-notice" id="mapNotice" role="status" aria-live="polite" hidden></div>
 
   <!-- Fullscreen Photo Lightbox -->
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="景点实景图">
@@ -1456,6 +1527,96 @@
     });
     syncSheetAccessibility();
 
+    // ================= CURRENT LOCATION =================
+    const locateMeBtn = document.getElementById("locateMeBtn");
+    const mapNotice = document.getElementById("mapNotice");
+    let userLocationMarker = null;
+    let userAccuracyCircle = null;
+    let mapNoticeTimer = null;
+
+    function showMapNotice(message, duration = 4200) {
+      clearTimeout(mapNoticeTimer);
+      mapNotice.textContent = message;
+      mapNotice.hidden = false;
+      mapNoticeTimer = setTimeout(() => { mapNotice.hidden = true; }, duration);
+    }
+
+    function setLocating(isLocating) {
+      locateMeBtn.disabled = isLocating;
+      locateMeBtn.classList.toggle("locating", isLocating);
+      locateMeBtn.setAttribute("aria-busy", String(isLocating));
+      locateMeBtn.setAttribute("aria-label", isLocating ? "正在定位" : "定位我的位置");
+      locateMeBtn.querySelector(".locate-label").textContent = isLocating ? "定位中" : "定位";
+    }
+
+    function locateUser() {
+      if (!("geolocation" in navigator)) {
+        showMapNotice("当前浏览器不支持定位，请使用新版浏览器打开。", 5200);
+        return;
+      }
+      if (!window.isSecureContext) {
+        showMapNotice("浏览器只允许 HTTPS 页面使用定位，请通过安全链接打开。", 5600);
+        return;
+      }
+      setLocating(true);
+      showMapNotice("正在获取当前位置……", 12000);
+      navigator.geolocation.getCurrentPosition(position => {
+        const { latitude, longitude, accuracy } = position.coords;
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+          setLocating(false);
+          showMapNotice("定位结果无效，请重试。", 4800);
+          return;
+        }
+        const latlng = [latitude, longitude];
+        if (userLocationMarker) map.removeLayer(userLocationMarker);
+        if (userAccuracyCircle) map.removeLayer(userAccuracyCircle);
+
+        const accuracyText = Number.isFinite(accuracy) ? `定位精度约 ${Math.round(accuracy)} 米` : "定位精度由浏览器提供";
+        if (Number.isFinite(accuracy) && accuracy > 0) {
+          userAccuracyCircle = L.circle(latlng, {
+            radius: accuracy,
+            color: "#ff5f1f",
+            weight: 2,
+            opacity: 0.75,
+            fillColor: "#ff5f1f",
+            fillOpacity: 0.12,
+            interactive: false
+          }).addTo(map);
+        }
+        userLocationMarker = L.marker(latlng, {
+          icon: L.divIcon({
+            className: "",
+            html: '<div class="user-location-pin" title="我的位置"></div>',
+            iconSize: [22, 22],
+            iconAnchor: [11, 11]
+          }),
+          keyboard: true,
+          title: "我的位置",
+          zIndexOffset: 1200
+        }).addTo(map).bindPopup(`<div class="popup-box"><h3>我的位置</h3><div class="popup-sub">${accuracyText}</div></div>`);
+
+        map.stop();
+        map.setView(latlng, Math.max(map.getZoom(), 16), { animate: false });
+        userLocationMarker.openPopup();
+        setLocating(false);
+        showMapNotice(`已定位到当前位置 · ${accuracyText}`);
+      }, error => {
+        setLocating(false);
+        const messages = {
+          1: "未获得定位权限。请在浏览器的网站设置中允许“位置信息”后重试。",
+          2: "暂时无法获取位置，请检查系统定位服务和网络后重试。",
+          3: "定位超时，请到信号较好的位置后重试。"
+        };
+        showMapNotice(messages[error.code] || "定位失败，请稍后重试。", 6000);
+      }, {
+        enableHighAccuracy: true,
+        timeout: 12000,
+        maximumAge: 30000
+      });
+    }
+
+    locateMeBtn.onclick = locateUser;
+
     function populateGalleryEl(container, photos, spot, isPopup = false) {
       container.innerHTML = "";
       if (!photos || photos.length === 0) {
@@ -1756,10 +1917,11 @@
           map.fitBounds(bounds, {
             paddingTopLeft: [24, 82],
             paddingBottomRight: [24, 104],
-            maxZoom: 16
+            maxZoom: 16,
+            animate: false
           });
         } else {
-          map.fitBounds(bounds, { padding: [42, 42], maxZoom: 16 });
+          map.fitBounds(bounds, { padding: [42, 42], maxZoom: 16, animate: false });
         }
       }
     }
